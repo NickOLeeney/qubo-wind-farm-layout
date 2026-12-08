@@ -19,6 +19,7 @@ h5py==3.16.0
 highspy==1.15.1
 idna==3.19
 immutabledict==4.3.1
+iniconfig==2.3.1
 ipykernel==7.3.0
 ipython==9.17.1
 ipython_pygments_lexers==1.1.1
@@ -28,11 +29,13 @@ joblib==1.6.0
 jupyter_client==8.10.0
 jupyter_core==5.9.1
 kiwisolver==1.5.1
+llvmlite==0.50.0
 MarkupSafe==3.0.3
 matplotlib==3.11.1
 matplotlib-inline==0.2.2
 nest-asyncio2==1.7.2
 networkx==3.6.1
+numba==0.68.1
 numpy==2.5.2
 openmdao==3.45.0
 ortools==9.15.6755
@@ -43,6 +46,7 @@ parso==0.8.7
 pexpect==4.9.0
 pillow==12.3.0
 platformdirs==4.11.7
+pluggy==1.7.0
 prompt_toolkit==3.0.53
 protobuf==6.33.6
 psutil==7.2.2
@@ -51,6 +55,7 @@ pure_eval==0.2.3
 pycparser==3.0
 Pygments==2.21.0
 pyparsing==3.3.2
+pytest==9.2.0
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.3
 PyYAML==6.0.3

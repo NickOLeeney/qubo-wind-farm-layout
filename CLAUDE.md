@@ -110,13 +110,56 @@ Ordine tipico dei notebook: `00_validate_benchmark` → `01_candidate_grid` → 
 - Stato attuale a 2 m: CP-SAT 2903.22, Gurobi 2901.71, SQBM+ 2895.68 GWh. Tutti superano la baseline
   ma restano sotto tutti gli 8 metodi del paper.
 
+## Ottimizzazione sulla vera AEP (fondamenta)
+
+Servono a ottimizzare direttamente la full AEP con metodi quantum-inspired (VQA sampling-based, PUBO
+locali), invece del surrogato H.
+
+- `src/qubo_windfarm_layout/aep_fast.py`: re-implementazione vettorizzata di `calcAEPcs3`, con le
+  stesse formule e lo stesso ordine delle operazioni.
+  - `aep_fast(coords)` restituisce MWh, come `compute_aep_from_coords`; `aep_fast_gwh` restituisce GWh.
+  - `aep_batch(coords (B, n, 2))` valuta un batch di layout.
+  - `aep_gradient_fd(coords)` calcola il gradiente per differenze centrali.
+  - Backend `numba` (≈1.5 ms/layout in batch) o `numpy` (≈60 ms/layout); l'ufficiale impiega ≈11.7 s.
+  - Coincide con l'ufficiale entro 1e-9 relativo.
+  - Va usata per la **ricerca**. I numeri finali da riportare si ricontrollano con
+    `compute_aep_from_coords`.
+- `src/qubo_windfarm_layout/move_encoding.py`: `MoveEncoding(base_layout, move_table, turbine_order)`.
+  I qubit codificano gli spostamenti delle 81 turbine rispetto a un layout base: il bitstring tutto
+  zero corrisponde al layout base (warm start naturale) e la cardinalità è sempre 81. Factory delle
+  mosse:
+  - `gradient_line_moves`: 1 bit per turbina (81 qubit);
+  - `gradient_quadrant_moves`: 2 bit per turbina (162 qubit);
+  - `grid_moves`: complemento a due per asse.
+
+  `spatial_chain_order` ordina i qubit su una catena 1D spazialmente coerente, utile per le
+  simulazioni MPS.
+- `src/qubo_windfarm_layout/repair.py`: `FeasibilityChecker` con vincoli **stretti**: boundary con
+  `covers` e spacing d ≥ 396 m, senza tolleranza.
+  - `repair` lavora in modalità `push_then_revert`: proietta le turbine nel dominio, allontana le
+    coppie troppo vicine, poi riporta alla base le turbine ancora in violazione. Se la base è
+    feasible, l'output è sempre feasible.
+  - `violation_measure` serve per la modalità a penalty.
+- `src/qubo_windfarm_layout/objective.py`: `LayoutObjective(encoding, mode="repair"|"penalty")`, la
+  black box bitstring → AEP [GWh]. Conta le valutazioni in `n_evals`, così i confronti fra metodi
+  (quantum-inspired e controlli classici) si fanno a parità di budget.
+- Nel confronto con il paper, il layout di partenza deve essere uno dei nostri (CP-SAT, Gurobi o
+  SQBM+), **non** un layout del paper.
+
+## Test
+
+- `.venv/bin/python -m pytest -m "not slow"` esegue la suite veloce (~5 s), che confronta anche l'AEP
+  veloce con i valori di `thomas2023_results.csv`.
+- `.venv/bin/python -m pytest -m slow` (~4.5 min) confronta direttamente con l'AEP ufficiale su tutti
+  i layout del paper e sui nostri layout a 2 m.
+
 ## Ambiente
 
 - Usare `.venv/` (Python 3.12). `requirements.txt` è un freeze pinnato. `optuna` e `gurobi-optimods`
-  sono installati ma non elencati; `openpyxl` (serve per il logbook) non è installato.
+  sono installati ma non elencati; `numba` e `pytest` sono elencati; `openpyxl` (serve per il logbook) non è installato.
 - `external/thomas-wflo-benchmark` è un git submodule: è il **riferimento ufficiale** e **non va
   modificato**. Contiene input files, physics model e layout del paper (`results/optimization-results/`).
-- Non c'è packaging, non ci sono test né linter. `src/` non ha `__init__.py`: gli import sono
+- Non c'è packaging né linter; i test sono in `tests/` (pytest, configurato in `pytest.ini`). `src/` non ha `__init__.py`: gli import sono
   `from src.<pkg>.<mod> import …` e servono la root del progetto su `sys.path`
   (`sys.path.append("..")` nei notebook, `"../.."` in `notebooks/pipelines/`).
 - Molti path sono **relativi al cwd** (es. `../results/precomputed/...`). Gli script vanno lanciati da
