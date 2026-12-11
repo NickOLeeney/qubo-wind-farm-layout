@@ -92,6 +92,25 @@ class FeasibilityChecker:
     # Repair
     # --------------------------------------------------------
 
+    def snap_to_domain(self, coords, tol=1.0):
+        """
+        Proietta nel dominio le turbine fuori di al più ``tol`` metri (errori di
+        arrotondamento sul bordo, es. il baseline del paper: 44 turbine fuori di
+        < 7 cm). Errore se una turbina è fuori di più di ``tol``.
+
+        Returns:
+            (coords proiettate, info{n_snapped, max_offset_m})
+        """
+        coords = np.array(coords, dtype=np.float64)
+        dist = shapely.distance(self.farm_area, shapely.points(coords))
+        if dist.max() > tol:
+            raise ValueError(
+                f"{int((dist > tol).sum())} turbine fuori dal dominio di più di {tol} m "
+                f"(max {dist.max():.3f} m)"
+            )
+        n = self._project_outside(coords)
+        return coords, {"n_snapped": int(n), "max_offset_m": float(dist.max())}
+
     def _project_outside(self, coords):
         outside = np.flatnonzero(~self.inside(coords))
         for t in outside:

@@ -98,6 +98,55 @@ class MoveEncoding:
         bits = bits.reshape(move_indices.shape[0], self.n_qubits).astype(np.int8)
         return bits[0] if single else bits
 
+    # --------------------------------------------------------
+    # Rilassamento continuo (PCE, tanh_direct)
+    # --------------------------------------------------------
+
+    @property
+    def is_additive(self):
+        """True se ogni mossa è la somma delle mosse dei suoi bit (es. quadrant, line)."""
+        b = self.bits_per_turbine
+        vectors = self.move_table[:, [1 << k for k in range(b)], :]  # (n, b, 2)
+        for m in range(1 << b):
+            bits = (m >> np.arange(b)) & 1
+            expected = np.einsum("k,nkd->nd", bits.astype(float), vectors)
+            if not np.allclose(self.move_table[:, m, :], expected):
+                return False
+        return True
+
+    def qubit_vectors(self):
+        """
+        Per ogni qubit q: turbina controllata e spostamento del suo bit.
+
+        Returns:
+            (turbine (n_qubits,), vectors (n_qubits, 2))
+        """
+        b = self.bits_per_turbine
+        q = np.arange(self.n_qubits)
+        turbine = self.turbine_order[q // b]
+        vectors = self.move_table[turbine, 1 << (q % b), :]
+        return turbine, vectors
+
+    def decode_soft(self, soft_bits):
+        """
+        Bit continui in [0, 1] -> coordinate: base + Σ_q s_q · (mossa del bit q).
+        Coincide con ``decode`` sui bit 0/1. Solo per tabelle additive.
+        """
+        if not self.is_additive:
+            raise ValueError("decode_soft richiede una tabella di mosse additiva.")
+        s = np.asarray(soft_bits, dtype=np.float64)
+        single = s.ndim == 1
+        if single:
+            s = s[None, :]
+        if s.ndim != 2 or s.shape[1] != self.n_qubits:
+            raise ValueError(f"soft_bits deve avere {self.n_qubits} colonne, trovato {s.shape}.")
+        turbine, vectors = self.qubit_vectors()
+        offsets = np.zeros((s.shape[0], self.n_turbines, 2))
+        for q in range(self.n_qubits):
+            offsets[:, turbine[q], :] += s[:, q, None] * vectors[q]
+        coords = self.base_layout[None] + offsets
+        return coords[0] if single else coords
+
     def decode(self, bits):
         """Bit -> coordinate (n, 2) oppure (B, n, 2)."""
         idx = self.decode_indices(bits)

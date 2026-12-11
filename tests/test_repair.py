@@ -87,3 +87,16 @@ def test_objective_repair_and_penalty(checker, cpsat_layout):
     pen = LayoutObjective(enc, checker=checker, mode="penalty", penalty_weight=0.1)
     res_p = pen.evaluate(bits)
     np.testing.assert_allclose(res_p.value, res_p.aep_gwh - 0.1 * res_p.violation)
+
+
+def test_snap_paper_baseline(checker):
+    from tests.conftest import PAPER_LAYOUT_DIR, load_coords
+
+    base = load_coords(PAPER_LAYOUT_DIR / "base.yaml")
+    assert not checker.is_feasible(base)
+    snapped, info = checker.snap_to_domain(base, tol=1.0)
+    assert checker.is_feasible(snapped)
+    assert info["n_snapped"] > 0 and info["max_offset_m"] < 0.1
+    assert np.abs(snapped - base).max() < 0.1
+    with pytest.raises(ValueError):
+        checker.snap_to_domain(base + np.array([500.0, 0.0]), tol=1.0)

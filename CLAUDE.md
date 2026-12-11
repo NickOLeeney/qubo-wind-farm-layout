@@ -17,7 +17,8 @@ optimization problem* (`docs/papers/`).
 
 Documentazione: `docs/papers/` (paper benchmark + *Alleviating the quantum Big-M problem*),
 `docs/penalties.tex` (derivazione delle penalty, in italiano), `docs/ppt/` (presentazione con
-modellistica, risultati e limiti).
+modellistica, risultati e limiti), `docs/esperimenti_true_aep.md` (piano degli esperimenti sulla vera
+AEP: variabili, combinazioni sensate, cornice comune, storico).
 
 ## Modellistica
 
@@ -143,12 +144,91 @@ locali), invece del surrogato H.
 - `src/qubo_windfarm_layout/objective.py`: `LayoutObjective(encoding, mode="repair"|"penalty")`, la
   black box bitstring → AEP [GWh]. Conta le valutazioni in `n_evals`, così i confronti fra metodi
   (quantum-inspired e controlli classici) si fanno a parità di budget.
-- Nel confronto con il paper, il layout di partenza deve essere uno dei nostri (CP-SAT, Gurobi o
-  SQBM+), **non** un layout del paper.
+- `src/qubo_windfarm_layout/relocation.py` implementa la mossa di rilocazione fra regioni: una
+  turbina viene rimossa e reinserita in un punto libero di un'altra regione. È l'unica mossa che
+  cambia la ripartizione fra regioni, che la codifica a spostamenti non può toccare.
+  - `RelocationProposer.propose` stima ΔAEP ≈ g_p − r_i e poi calcola la ΔAEP esatta delle coppie
+    migliori per regione. r_i è la perdita di rimozione della turbina i, g_p il guadagno di
+    inserimento nel punto libero p (griglia 50 m + punti sul bordo, a ≥ 396 m da tutte le turbine).
+  - Il layout risultante è sempre feasible. Una proposta costa ~10k valutazioni, contate in
+    `n_evals`.
+  - Sui layout già ottimizzati la ΔAEP immediata è sempre negativa (da −0.35 a −1.4 GWh): la mossa
+    ha senso solo seguita da una ri-ottimizzazione locale (`run_basin_hopping`).
+  - `region_index` e `region_counts` danno la ripartizione delle turbine fra le regioni.
+- **Layout di partenza:** dal 10/12/2026 tutti gli algoritmi sulla vera AEP partono dal **baseline del
+  paper** (`base.yaml`, 2851.10 GWh; `DEFAULT_START` in `true_aep_search.py`). 44 turbine del baseline
+  sono fuori dal dominio di < 7 cm: `load_start_layout` / `FeasibilityChecker.snap_to_domain` le
+  proiettano dentro (AEP 2851.095). Gli esperimenti 1-4 partivano da CP-SAT a 2 m (`CPSAT_START`).
+
+## Algoritmi quantum-inspired sulla vera AEP e controlli classici
+
+**Prima di progettare o lanciare un nuovo esperimento sulla vera AEP leggere
+`docs/esperimenti_true_aep.md`** (variabili, combinazioni sensate, cornice comune, storico dei
+risultati) e aggiornarlo a esperimento concluso.
+
+- `src/solvers/vqa_mps.py`: VQA campionato. Ansatz `real_amplitudes` (RY) o `efficient_su2`
+  (RY + RZ) su una catena di qubit.
+  - Entanglement `brickwork`, `linear`, `none` (product state) oppure `wake`: N-local guidato dalla
+    scia. `wake_entangler_layers` lega i qubit delle turbine con la perdita per scia di coppia più
+    alta (2 partner per turbina, distanza sulla catena ≤ 4) e si ricalcola a ogni round. Le AEP
+    di coppia sono contate a parte (`pair_evals`), non nel budget.
+  - La simulazione è un MPS quimb (`CircuitMPS`, ricostruito per ogni set di parametri);
+    `sample_mps` campiona in modo esatto con uniformi passate dall'esterno (numeri casuali comuni).
+  - Warm start: prodotto di Bernoulli(p₀), identico con e senza CNOT. Con 6 layer l'MPS è esatto a
+    χ = 8 con il brickwork e a χ ≈ 30 con la scia (entro il default `max_bond = 32`); con ≥ 12
+    layer e χ = 64 quimb impiega ~60 s per circuito.
+  - Scia: nei layer dispari un gruppo di legami sui bit x e uno sui bit y, ogni gruppo una sola
+    volta (ripeterli raddoppia χ). Con 6 layer ci sono 6 posti: sul baseline bastano per tutti i
+    101 legami.
+- `src/solvers/spsa.py` (`run_spsa_vqa`): loss = −CVaR, SPSA con numeri casuali comuni.
+- `src/solvers/pce.py`: Pauli Correlation Encoding. 162 variabili nei correlatori P_aP_b su 11 qubit,
+  bit morbidi s = (1 − tanh(α⟨Π⟩))/2, loss = −AEP(layout continuo, `MoveEncoding.decode_soft`) +
+  penalty, gradiente esatto (AEP per differenze finite × parameter-shift su statevector numpy),
+  Adam (lr 0.3).
+  - Controlli: `pce_product` (senza CNOT) e `tanh_direct` (un parametro per variabile, stessa loss).
+  - Lettura (`--pce-readout`): `discrete` (default, layout dei bit s > 0.5 con repair) oppure
+    `best` (anche il layout continuo, con repair se serve; vince il migliore, `best_source` nei
+    round). Le AEP del layout continuo e del gradiente sono contate con
+    `LayoutObjective.evaluate_coords`.
+- `src/solvers/local_search.py` (`run_local_search`): controllo classico generico.
+- `src/solvers/true_aep_search.py`: loop esterno di re-centering (`run_trust_region`: gradiente →
+  codifica a 162 qubit → metodo interno → nuova base) e basin hopping con rilocazioni
+  (`run_basin_hopping`).
+  - Metodi: `vqa_mps`, `product_state`, `local_search`, `pce`, `pce_product`, `tanh_direct`.
+  - CLI dalla root:
+    `python -m src.solvers.true_aep_search --method <metodo> --seed k [--ansatz ...] [--entanglement ...]`.
+    Schedula `--schedule fixed|adaptive` (`--step0`, `--step-max`, `--total-budget`,
+    `--budget-per-round`); rilocazioni `--relocate` (`--initial-budget`, `--trial-budget`,
+    `--trial-step0`, `--max-failures`; config in `RelocationConfig`).
+  - Partenza di default: baseline del paper (`DEFAULT_START`).
+- `src/solvers/experiments.py`: helper per i notebook. `RunSpec`, `frame_args` (cornice comune),
+  `launch` (run in background con la CLI, sopravvivono al kernel), `status`, `load_runs`,
+  `plot_best_vs_evals`, `validation_table` (AEP ufficiale + feasibility), `paper_ranking`,
+  `append_logbook`.
+- Notebook (uno per algoritmo, in `notebooks/pipelines/`):
+  - `10_vqa_true_aep.ipynb`: VQA con 3 ansatz + product state + local search;
+  - `11_pce_true_aep.ipynb`: PCE e `tanh_direct` con lettura discreta e continua, `pce_product`,
+    local search (gli stessi run del notebook 10).
+
+  Spiegano algoritmo, ansatz e ottimizzatore, poi lanciano i run con `RUN_EXPERIMENTS = True`
+  (default False) e analizzano solo i run finiti. La cornice comune (budget, rilocazioni) è
+  nella cella `FRAME`. `09_vqa_mps_true_aep.ipynb` è lo storico degli esperimenti 1–4, partiti da
+  CP-SAT.
+- Script degli esperimenti 1–4 e del pilota: `results/true_aep/run_*.sh`.
+- Output:
+  - `results/true_aep/<metodo>_seed<k>_<tag>.json`, con la storia del run;
+  - `results/layouts/<cartella del metodo>/<metodo>_true_aep_seed<k>_<tag>.yaml`, con l'AEP
+    ufficiale nei metadata (cartelle in `LAYOUT_FOLDERS`).
+- Regola: ogni algoritmo quantum-inspired va confrontato **a parità di valutazioni AEP** con:
+  - il suo controllo senza entanglement (`product_state`, `pce_product`);
+  - il controllo classico diretto (`tanh_direct` per PCE);
+  - `local_search`.
+
+  Senza questo confronto non si può attribuire un guadagno al circuito.
 
 ## Test
 
-- `.venv/bin/python -m pytest -m "not slow"` esegue la suite veloce (~5 s), che confronta anche l'AEP
+- `.venv/bin/python -m pytest -m "not slow"` esegue la suite veloce (~1.5 min), che confronta anche l'AEP
   veloce con i valori di `thomas2023_results.csv`.
 - `.venv/bin/python -m pytest -m slow` (~4.5 min) confronta direttamente con l'AEP ufficiale su tutti
   i layout del paper e sui nostri layout a 2 m.
@@ -156,7 +236,8 @@ locali), invece del surrogato H.
 ## Ambiente
 
 - Usare `.venv/` (Python 3.12). `requirements.txt` è un freeze pinnato. `optuna` e `gurobi-optimods`
-  sono installati ma non elencati; `numba` e `pytest` sono elencati; `openpyxl` (serve per il logbook) non è installato.
+  sono installati ma non elencati; `numba`, `pytest`, `quimb`, `nbclient`/`nbformat` (per eseguire i notebook
+  headless) e `openpyxl` (per il logbook) sono elencati.
 - `external/thomas-wflo-benchmark` è un git submodule: è il **riferimento ufficiale** e **non va
   modificato**. Contiene input files, physics model e layout del paper (`results/optimization-results/`).
 - Non c'è packaging né linter; i test sono in `tests/` (pytest, configurato in `pytest.ini`). `src/` non ha `__init__.py`: gli import sono
